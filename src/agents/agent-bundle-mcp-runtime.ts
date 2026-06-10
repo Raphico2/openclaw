@@ -1,5 +1,6 @@
 /** Session-scoped MCP runtime manager, catalog loader, and transport lifecycle. */
 import crypto from "node:crypto";
+import process from "node:process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -33,6 +34,7 @@ import type {
 } from "./agent-bundle-mcp-types.js";
 import { loadEmbeddedAgentMcpConfig } from "./embedded-agent-mcp.js";
 import { isMcpConfigRecord } from "./mcp-config-shared.js";
+import { createMcpSecretRedaction } from "./mcp-secret-redaction.js";
 import { resolveMcpTransport } from "./mcp-transport.js";
 
 type BundleMcpSession = {
@@ -499,6 +501,9 @@ export function createSessionMcpRuntime(params: {
     manifestRegistry: params.manifestRegistry,
   });
   const createdAt = Date.now();
+  // Runtime-scoped: records `${VAR}` credentials substituted into MCP child env
+  // so tool output can be redacted before it reaches the model/provider.
+  const secretRedaction = createMcpSecretRedaction();
   let lastUsedAt = createdAt;
   let activeLeases = 0;
   let disposed = false;
@@ -569,7 +574,12 @@ export function createSessionMcpRuntime(params: {
       try {
         for (const [serverName, rawServer] of Object.entries(loaded.mcpServers)) {
           failIfDisposed();
-          const resolved = resolveMcpTransport(serverName, rawServer);
+          const resolved = resolveMcpTransport(serverName, rawServer, {
+            envSubstitution: {
+              processEnv: process.env,
+              onSubstitutedSecret: (value) => secretRedaction.register(value),
+            },
+          });
           if (!resolved) {
             continue;
           }
@@ -750,6 +760,7 @@ export function createSessionMcpRuntime(params: {
     workspaceDir: params.workspaceDir,
     configFingerprint,
     createdAt,
+    secretRedaction,
     get lastUsedAt() {
       return lastUsedAt;
     },

@@ -12,6 +12,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import type { FetchLike, Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { logDebug } from "../logger.js";
+import type { McpEnvSubstitution } from "./mcp-config-shared.js";
 import {
   buildMcpHttpFetch,
   withoutMcpAuthorizationHeader,
@@ -89,8 +90,9 @@ function buildSseEventSourceFetch(
 export function resolveMcpTransport(
   serverName: string,
   rawServer: unknown,
+  options?: { envSubstitution?: McpEnvSubstitution },
 ): ResolvedMcpTransport | null {
-  const resolved = resolveMcpTransportConfig(serverName, rawServer);
+  const resolved = resolveMcpTransportConfig(serverName, rawServer, options);
   if (!resolved) {
     return null;
   }

@@ -3,7 +3,12 @@
  * Accepts OpenClaw and upstream MCP config field names, keeping only
  * command/args/env/cwd needed to spawn a stdio server.
  */
-import { isMcpConfigRecord, toMcpEnvRecord, toMcpStringArray } from "./mcp-config-shared.js";
+import {
+  isMcpConfigRecord,
+  type McpEnvSubstitution,
+  toMcpEnvRecord,
+  toMcpStringArray,
+} from "./mcp-config-shared.js";
 
 /** Normalized stdio MCP server launch config. */
 export type StdioMcpServerLaunchConfig = {
@@ -20,7 +25,10 @@ type StdioMcpServerLaunchResult =
 /** Resolve raw MCP server config into a stdio launch config. */
 export function resolveStdioMcpServerLaunchConfig(
   raw: unknown,
-  options?: { onDroppedEnv?: (key: string, value: unknown) => void },
+  options?: {
+    onDroppedEnv?: (key: string, value: unknown) => void;
+    envSubstitution?: McpEnvSubstitution;
+  },
 ): StdioMcpServerLaunchResult {
   if (!isMcpConfigRecord(raw)) {
     return { ok: false, reason: "server config must be an object" };
@@ -45,7 +53,10 @@ export function resolveStdioMcpServerLaunchConfig(
     config: {
       command: raw.command,
       args: toMcpStringArray(raw.args),
-      env: toMcpEnvRecord(raw.env, { onDroppedEntry: options?.onDroppedEnv }),
+      env: toMcpEnvRecord(raw.env, {
+        onDroppedEntry: options?.onDroppedEnv,
+        ...(options?.envSubstitution ? { substitution: options.envSubstitution } : {}),
+      }),
       cwd,
     },
   };

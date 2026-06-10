@@ -139,6 +139,98 @@ describe("resolveMcpTransportConfig", () => {
     );
   });
 
+  it("substitutes ${VAR}/$VAR stdio env values from the injected process env", () => {
+    // The host (Wolfy) resolves a credential in memory, sets it under a generated
+    // env var, and the on-disk config carries only ${VAR} — no secret on disk.
+    const substituted: string[] = [];
+    const resolved = resolveMcpTransportConfig(
+      "probe",
+      {
+        command: "node",
+        env: {
+          API_KEY: "${WOLFY_VAULT_API_KEY}",
+          DB_URL: "$WOLFY_VAULT_DB_URL",
+          PLAIN: "literal-value",
+        },
+      },
+      {
+        envSubstitution: {
+          processEnv: {
+            WOLFY_VAULT_API_KEY: "resolved-api-secret",
+            WOLFY_VAULT_DB_URL: "postgres://resolved",
+          },
+          onSubstitutedSecret: (value) => substituted.push(value),
+        },
+      },
+    );
+
+    expect(resolved).toMatchObject({
+      kind: "stdio",
+      env: {
+        API_KEY: "resolved-api-secret",
+        DB_URL: "postgres://resolved",
+        PLAIN: "literal-value",
+      },
+    });
+    expect(substituted).toEqual(["resolved-api-secret", "postgres://resolved"]);
+  });
+
+  it("drops a ${VAR} stdio env reference when the variable is unset", () => {
+    // Never pass the literal ${VAR} through: it would look like a credential to
+    // the MCP server. Drop the key and warn instead.
+    const resolved = resolveMcpTransportConfig(
+      "probe",
+      {
+        command: "node",
+        env: {
+          API_KEY: "${WOLFY_MISSING}",
+          KEEP: "kept",
+        },
+      },
+      { envSubstitution: { processEnv: {} } },
+    );
+
+    expect(resolved).toMatchObject({ kind: "stdio", env: { KEEP: "kept" } });
+    expect((resolved as { env?: Record<string, string> }).env).not.toHaveProperty("API_KEY");
+    expect(logWarn).toHaveBeenCalledWith(
+      'bundle-mcp: server "probe": env "API_KEY" references unset variable "WOLFY_MISSING" and was dropped.',
+    );
+  });
+
+  it("never substitutes into env keys blocked by startup safety", () => {
+    // The dangerous-key drop runs first, so substitution cannot reintroduce a
+    // blocked loader/hook variable via a ${VAR} value.
+    const substituted: string[] = [];
+    const resolved = resolveMcpTransportConfig(
+      "probe",
+      {
+        command: "node",
+        env: {
+          NODE_OPTIONS: "${WOLFY_VAULT_API_KEY}",
+        },
+      },
+      {
+        envSubstitution: {
+          processEnv: { WOLFY_VAULT_API_KEY: "resolved-api-secret" },
+          onSubstitutedSecret: (value) => substituted.push(value),
+        },
+      },
+    );
+
+    expect(resolved).toMatchObject({ kind: "stdio", env: {} });
+    expect(substituted).toEqual([]);
+  });
+
+  it("passes plain stdio env values through unchanged without substitution config", () => {
+    const resolved = resolveMcpTransportConfig("probe", {
+      command: "node",
+      env: { PLAIN: "${NOT_SUBSTITUTED}" },
+    });
+
+    // Without an envSubstitution option, ${VAR} stays literal (backward compat).
+    expect(resolved).toMatchObject({ kind: "stdio", env: { PLAIN: "${NOT_SUBSTITUTED}" } });
+  });
+
   it("resolves SSE config by default", () => {
     const resolved = resolveMcpTransportConfig("probe", {
       url: "https://mcp.example.com/sse",

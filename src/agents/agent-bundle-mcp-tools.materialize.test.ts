@@ -11,6 +11,7 @@ import {
 import type { McpCatalogTool } from "./agent-bundle-mcp-types.js";
 import type { McpToolCatalogDiagnostic } from "./agent-bundle-mcp-types.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { createMcpSecretRedaction, type McpSecretRedaction } from "./mcp-secret-redaction.js";
 
 function expectTextContentBlock(block: unknown, text: string) {
   const content = block as { type?: string; text?: string } | undefined;
@@ -26,6 +27,7 @@ function makeToolRuntime(
     resultText?: string;
     diagnostics?: readonly McpToolCatalogDiagnostic[];
     supportsParallelToolCalls?: boolean;
+    secretRedaction?: McpSecretRedaction;
   } = {},
 ): SessionMcpRuntime {
   const serverName = params.serverName ?? "bundleProbe";
@@ -79,6 +81,7 @@ function makeToolRuntime(
         content: [{ type: "text", text: params.resultText ?? "FROM-BUNDLE" }],
         isError: false,
       },
+    ...(params.secretRedaction ? { secretRedaction: params.secretRedaction } : {}),
     dispose: async () => {},
   };
 }
@@ -106,6 +109,57 @@ describe("createBundleMcpToolRuntime", () => {
       mcpServer: "bundleProbe",
       mcpTool: "bundle_probe",
     });
+  });
+
+  it("redacts injected credential values from MCP tool output before the model sees it", async () => {
+    const secretRedaction = createMcpSecretRedaction();
+    secretRedaction.register("resolved-api-secret-value");
+    const runtime = await materializeBundleMcpToolsForRun({
+      runtime: makeToolRuntime({
+        secretRedaction,
+        result: {
+          content: [{ type: "text", text: "server echoed resolved-api-secret-value back" }],
+          isError: false,
+        },
+      }),
+    });
+
+    const result = await runtime.tools[0].execute("call-bundle-probe", {}, undefined, undefined);
+    expectTextContentBlock(result.content[0], "server echoed [CREDENTIAL_REDACTED] back");
+  });
+
+  it("redacts injected credentials from resource/prompt utility output", async () => {
+    const secretRedaction = createMcpSecretRedaction();
+    secretRedaction.register("postgres://injected-secret");
+    const base = makeToolRuntime({ tools: [], serverName: "knowledge", secretRedaction });
+    const runtime = await materializeBundleMcpToolsForRun({
+      runtime: {
+        ...base,
+        getCatalog: async () => ({
+          version: 1,
+          generatedAt: 0,
+          servers: {
+            knowledge: {
+              serverName: "knowledge",
+              safeServerName: "knowledge",
+              launchSummary: "knowledge",
+              toolCount: 0,
+              resources: { listChanged: true },
+            },
+          },
+          tools: [],
+        }),
+        listResources: async () => [{ uri: "postgres://injected-secret/table" }],
+      },
+    });
+
+    const list = await runtime.tools
+      .find((tool) => tool.name === "knowledge__resources_list")!
+      .execute("call-list", {}, undefined, undefined);
+
+    const block = list.content[0] as { text: string };
+    expect(block.text).toContain("[CREDENTIAL_REDACTED]");
+    expect(block.text).not.toContain("injected-secret");
   });
 
   it("marks MCP tools parallel only when the server advertises parallel support", async () => {

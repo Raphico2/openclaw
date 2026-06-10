@@ -47,12 +47,58 @@ export function isMcpConfigRecord(value: unknown): value is Record<string, unkno
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+// A whole-value reference: `${VAR}` or `$VAR`. Only a value that is *exactly* a
+// single reference is substituted. Embedded references (`prefix-${VAR}`) are not
+// resolved so a literal config value can never partially expose process env, and
+// so a value that merely contains `$` passes through unchanged.
+const MCP_ENV_VAR_REFERENCE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$|^\$([A-Za-z_][A-Za-z0-9_]*)$/;
+
+export type McpEnvSubstitution = {
+  /** Process env the host (Wolfy) injected resolved credentials into. */
+  processEnv: Record<string, string | undefined>;
+  /** Receives every resolved value so it can be redacted from tool output. */
+  onSubstitutedSecret?: (value: string) => void;
+  /** Reports a `${VAR}` reference whose var is unset (the key is dropped). */
+  onUnresolvedReference?: (key: string, varName: string) => void;
+};
+
+type McpEnvValueResolution =
+  | { kind: "literal"; value: string }
+  | { kind: "substituted"; value: string }
+  | { kind: "unresolved"; varName: string };
+
+/**
+ * Resolves one MCP env config value. A whole-value `${VAR}`/`$VAR` reference is
+ * replaced with `processEnv[VAR]`; an unset reference is dropped (never sent as
+ * the literal `${VAR}`, which would look like a credential to the MCP server).
+ * Plain values pass through unchanged for backward compatibility.
+ */
+function resolveMcpEnvValue(
+  value: string,
+  substitution: McpEnvSubstitution | undefined,
+): McpEnvValueResolution {
+  if (!substitution) {
+    return { kind: "literal", value };
+  }
+  const match = MCP_ENV_VAR_REFERENCE.exec(value);
+  if (!match) {
+    return { kind: "literal", value };
+  }
+  const varName = match[1] ?? match[2] ?? "";
+  const resolved = substitution.processEnv[varName];
+  if (typeof resolved !== "string") {
+    return { kind: "unresolved", varName };
+  }
+  return { kind: "substituted", value: resolved };
+}
+
 function toMcpFilteredStringRecord(
   value: unknown,
   options?: {
     onDroppedEntry?: (key: string, value: unknown) => void;
     preserveEmptyWhenKeysDropped?: boolean;
     shouldDropKey?: (key: string) => boolean;
+    substitution?: McpEnvSubstitution;
   },
 ): Record<string, string> | undefined {
   if (!isMcpConfigRecord(value)) {
@@ -68,7 +114,18 @@ function toMcpFilteredStringRecord(
         return null;
       }
       if (typeof entry === "string") {
-        return [key, entry] as const;
+        const resolution = resolveMcpEnvValue(entry, options?.substitution);
+        if (resolution.kind === "unresolved") {
+          // An unset `${VAR}` reference is dropped, never passed through as the
+          // literal placeholder. Surface it so config drift is visible.
+          droppedByKey = true;
+          options?.substitution?.onUnresolvedReference?.(key, resolution.varName);
+          return null;
+        }
+        if (resolution.kind === "substituted") {
+          options?.substitution?.onSubstitutedSecret?.(resolution.value);
+        }
+        return [key, resolution.value] as const;
       }
       if (typeof entry === "number" || typeof entry === "boolean") {
         return [key, String(entry)] as const;
@@ -91,10 +148,21 @@ export function toMcpStringRecord(
   return toMcpFilteredStringRecord(value, options);
 }
 
-/** Coerces MCP env config while dropping dangerous inherited host env names. */
+/**
+ * Coerces MCP env config while dropping dangerous inherited host env names.
+ *
+ * When `substitution` is provided, a whole-value `${VAR}`/`$VAR` env value is
+ * replaced with the matching `processEnv` value (so the host can inject a
+ * resolved credential by env var while only `${VAR}` lives on disk). The
+ * dangerous-key drop runs first, so substitution never bypasses the env
+ * allowlist. Plain values pass through unchanged.
+ */
 export function toMcpEnvRecord(
   value: unknown,
-  options?: { onDroppedEntry?: (key: string, value: unknown) => void },
+  options?: {
+    onDroppedEntry?: (key: string, value: unknown) => void;
+    substitution?: McpEnvSubstitution;
+  },
 ): Record<string, string> | undefined {
   return toMcpFilteredStringRecord(value, {
     ...options,

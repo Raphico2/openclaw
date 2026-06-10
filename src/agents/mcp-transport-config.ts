@@ -5,6 +5,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveOpenClawMcpTransportAlias } from "../config/mcp-config-normalize.js";
 import { logWarn } from "../logger.js";
+import type { McpEnvSubstitution } from "./mcp-config-shared.js";
 import {
   describeHttpMcpServerLaunchConfig,
   resolveHttpMcpServerLaunchConfig,
@@ -199,6 +200,7 @@ function resolveHttpTransportConfig(
 export function resolveMcpTransportConfig(
   serverName: string,
   rawServer: unknown,
+  options?: { envSubstitution?: McpEnvSubstitution },
 ): ResolvedMcpTransportConfig | null {
   const logServerName = sanitizeForLog(serverName);
   const requestedTransport = getRequestedTransport(rawServer);
@@ -210,6 +212,18 @@ export function resolveMcpTransportConfig(
         `bundle-mcp: server "${logServerName}": env "${sanitizeForLog(key)}" is blocked for stdio startup safety and was ignored.`,
       );
     },
+    ...(options?.envSubstitution
+      ? {
+          envSubstitution: {
+            processEnv: options.envSubstitution.processEnv,
+            onSubstitutedSecret: options.envSubstitution.onSubstitutedSecret,
+            onUnresolvedReference: (key, varName) =>
+              logWarn(
+                `bundle-mcp: server "${logServerName}": env "${sanitizeForLog(key)}" references unset variable "${sanitizeForLog(varName)}" and was dropped.`,
+              ),
+          },
+        }
+      : {}),
   });
   if (stdioLaunch.ok) {
     // A command-bearing server is always treated as stdio even when HTTP-ish

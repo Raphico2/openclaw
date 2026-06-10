@@ -17,6 +17,7 @@ import type {
   SessionMcpRuntime,
 } from "./agent-bundle-mcp-types.js";
 import { normalizeToolParameterSchema } from "./agent-tools-parameter-schema.js";
+import type { McpSecretRedaction } from "./mcp-secret-redaction.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
@@ -60,6 +61,7 @@ function toAgentToolResult(params: {
   serverName: string;
   toolName: string;
   result: CallToolResult;
+  secretRedaction?: McpSecretRedaction;
 }): AgentToolResult<unknown> {
   const content: AgentToolResult<unknown>["content"] = Array.isArray(params.result.content)
     ? params.result.content.map(mcpContentBlockToToolResult)
@@ -102,7 +104,11 @@ function toAgentToolResult(params: {
     details.status = "error";
   }
   return {
-    content: normalizedContent,
+    // Redact injected credential values from MCP output before it becomes a
+    // model-visible tool result and reaches the LLM provider.
+    content: params.secretRedaction?.hasSecrets()
+      ? params.secretRedaction.redactContent(normalizedContent)
+      : normalizedContent,
     details,
   };
 }
@@ -111,12 +117,15 @@ function toJsonAgentToolResult(params: {
   serverName: string;
   operation: string;
   value: unknown;
+  secretRedaction?: McpSecretRedaction;
 }): AgentToolResult<unknown> {
+  const text = JSON.stringify(params.value, null, 2);
   return {
     content: [
       {
         type: "text",
-        text: JSON.stringify(params.value, null, 2),
+        // Redact injected credential values from resource/prompt output too.
+        text: params.secretRedaction?.hasSecrets() ? params.secretRedaction.redactText(text) : text,
       },
     ],
     details: {
@@ -408,6 +417,7 @@ export async function materializeBundleMcpToolsForRun(params: {
         serverName: tool.serverName,
         toolName: tool.toolName,
         result,
+        secretRedaction: params.runtime.secretRedaction,
       });
     },
     createResourceListExecute: params.runtime.listResources
@@ -417,6 +427,7 @@ export async function materializeBundleMcpToolsForRun(params: {
             serverName,
             operation: "resources_list",
             value: await params.runtime.listResources?.(serverName),
+            secretRedaction: params.runtime.secretRedaction,
           });
         }
       : undefined,
@@ -427,6 +438,7 @@ export async function materializeBundleMcpToolsForRun(params: {
             serverName,
             operation: "resources_read",
             value: await params.runtime.readResource?.(serverName, requireStringArg(input, "uri")),
+            secretRedaction: params.runtime.secretRedaction,
           });
         }
       : undefined,
@@ -437,6 +449,7 @@ export async function materializeBundleMcpToolsForRun(params: {
             serverName,
             operation: "prompts_list",
             value: await params.runtime.listPrompts?.(serverName),
+            secretRedaction: params.runtime.secretRedaction,
           });
         }
       : undefined,
@@ -451,6 +464,7 @@ export async function materializeBundleMcpToolsForRun(params: {
               requireStringArg(input, "name"),
               optionalStringRecordArg(input, "arguments"),
             ),
+            secretRedaction: params.runtime.secretRedaction,
           });
         }
       : undefined,

@@ -2,6 +2,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import type { TSchema } from "typebox";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { McpSecretRedaction } from "./mcp-secret-redaction.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
 /** Materialized MCP tools plus diagnostics and cleanup handle for one run. */
@@ -82,6 +83,12 @@ export type SessionMcpRuntime = {
   readResource?: (serverName: string, uri: string) => Promise<unknown>;
   listPrompts?: (serverName: string) => Promise<unknown>;
   getPrompt?: (serverName: string, name: string, args?: Record<string, string>) => Promise<unknown>;
+  /**
+   * Credential values substituted into MCP child env from process env. Tool
+   * output is redacted against these before becoming model-visible so injected
+   * secrets never reach the LLM provider.
+   */
+  secretRedaction?: McpSecretRedaction;
   dispose: () => Promise<void>;
 };
 
